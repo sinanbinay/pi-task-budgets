@@ -1,0 +1,7 @@
+profile,trial,seconds,output_tokens,correct,raw_marker_in_log,raw_marker_in_summary,input_changed
+batch,1,10.56,848,True,False,False,False
+batch,2,8.2,914,True,False,False,False
+batch,3,7.33,846,True,False,False,False
+previous,1,11.46,949,True,True,False,False
+previous,2,5.78,676,True,True,False,False
+previous,3,23.85,3101,True,False,False,False
