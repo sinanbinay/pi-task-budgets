@@ -1,6 +1,6 @@
 {
   "name": "pi-task-budgets",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Task-aware thinking caps for Pi on an opt-in local Chat Completions endpoint",
   "type": "module",
   "license": "MIT",

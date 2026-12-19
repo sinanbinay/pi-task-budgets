@@ -1,5 +1,7 @@
 # pi-task-budgets
 
+Unreleased local candidate. The install command below points to the stable release without grouped-count checks.
+
 Give a local model less time to think about counting rows and more time to debug code. A small [Pi](https://pi.dev/) extension with no runtime dependencies, no extra model call, no telemetry and no configuration files to maintain.
 
 ## Try it
@@ -35,6 +37,20 @@ English and Turkish keyword rules classify the prompt at the start of a run. Cap
 Use high for automatic selection. Minimal and low keep the small caps. Off and max skip payload tuning. All tuned requests set top_k to 20 and presence penalty to zero. Larger profiles also set min_p to zero and repetition penalty to one. The extension preserves at least a quarter of a normal output window for the answer.
 
 **Batch preview guard.** Batch requests get a short instruction to compute and verify in one script. During a batch run the extension also blocks Pi read and common shell previews of CSV, TSV, JSONL and NDJSON paths, even with manual thinking levels. This can block legitimate previews. Scripts, other tools and indirect paths can bypass it. It cannot guarantee confidentiality, sandbox code or control logging. Use disposable synthetic inputs for tests.
+
+## Independent grouped-count check
+
+When a batch prompt asks to write or save a single **new** JSON file by simple name in the working directory, Pi checks that file after successful bash, write and edit calls. The extension computes the sum from the saved groups in JavaScript, separately from the model's code. A mismatch turns the tool result into an error requesting a correction. The extension never changes your file or launches another model. A correction can take another turn.
+
+Supported layouts for disjoint groups:
+
+~~~json
+{"total":3,"groups":{"A":{"count":2,"seconds":10},"B":{"count":1,"seconds":4}}}
+~~~
+
+The Turkish equivalent uses `toplam`, `alanlar`, `adet` and `saniye`. Counts must be nonnegative safe integers. Optional durations must be finite and nonnegative. A total of 4 in the example fails, even if the generating script reported success.
+
+This is a consistency check. It cannot detect matching errors in both the total and groups, verify filter decisions, or force an agent to act on feedback. It does not check missing outputs, pre-existing paths, multiple named files, subdirectories or unrelated layouts. Links and files above 1 MiB are refused. Use the independent fixture checker below for full expected values.
 
 ## Check your installation
 
