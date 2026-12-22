@@ -1,15 +1,13 @@
 # pi-task-budgets
 
-Version 0.2.0 adds a grouped-count consistency check for new JSON reports. Set `PI_GROUP_CHECK=0` before starting Pi to keep the budget and preview rules without this check.
-
-Give a local model less time to think about counting rows and more time to debug code. A small [Pi](https://pi.dev/) extension with no runtime dependencies, no extra model call, no telemetry and no configuration files to maintain.
+Pi can count a CSV without putting the rows in a model prompt. Version 0.3.0 adds opt-in local counting for a small set of market/rank queries. The existing task budgets and grouped report checks still work on their own.
 
 ## Try it
 
 Requires Pi (CLI smoke test on 1.11.0), Node 22+ and a **local Chat Completions server that accepts `reasoning_budget_tokens` and the sampling fields below**. This is a provider-specific API. A server may ignore or reject these fields. Check its logs.
 
 ```sh
-pi install git:github.com/sinanbinay/pi-task-budgets@v0.2.0
+pi install git:github.com/sinanbinay/pi-task-budgets@v0.3.0
 ```
 
 Start a new Pi process. Replace both placeholders with your existing provider and exact model ID.
@@ -18,9 +16,37 @@ Start a new Pi process. Replace both placeholders with your existing provider an
 PI_BUDGET_MODEL="your-model-id" pi --provider your-provider --model your-model-id --thinking high
 ```
 
-Ask it to count rows in a synthetic CSV. Look for a 512-token reasoning cap at your server. Leave the variable unset to disable the extension. Remove it with `pi remove git:github.com/sinanbinay/pi-task-budgets@v0.2.0`.
+Ask it to count rows in a synthetic CSV. Look for a 512-token reasoning cap at your server. Leave the variable unset to disable the extension. Remove it with `pi remove git:github.com/sinanbinay/pi-task-budgets@v0.3.0`.
 
 Only the selected model on an HTTP loopback endpoint using Pi's `openai-completions` API is eligible. The extension does not launch a server or switch models. Avoid stacking it with another extension that rewrites the same fields.
+
+## Try the local CSV path
+
+Requires a working `/usr/bin/python3` with its standard library. Use a fresh Pi session in a trusted directory. Create a synthetic file and launch Pi with the two environment variables. Make sure read is available.
+
+```sh
+printf 'market,rank,note\r\nA,1,first\r\nB,,second\r\nA,3,third\r\n' > sample.csv
+PI_SAFE_COUNTS=1 PI_BUDGET_MODEL="your-model-id" pi --provider your-provider --model your-model-id --thinking low
+```
+
+Send this exact single line, including the period.
+
+> Count CSV sample.csv by market [A, B] with numeric rank shortlist as JSON.
+
+Expected final message `[2,1,2,0]`. All market totals come first, then the counts with a digits-only rank, in the same order. List every market, using uppercase ASCII codes. The English command is a fixed template. Turkish examples for ordered arrays and inclusive ranges are in [the tests](test/counts.test.js).
+
+**Scope and trust.** The extension reads one explicitly named regular CSV from the working directory directly, outside Pi's read tool and its permission hooks. Only enable it in a directory where you authorize that access. No subdirectories, symlinks, multiple hard links or inputs above 8 MiB. A fixed Python parser receives the file via stdin. Only aggregates are added to the model request. Existing conversation history is untouched. For the supported array request Pi replaces the final successful message with the computed JSON. Streaming deltas are provisional. For a supported file report Pi permits the matching write and checks the saved values. A failed count returns an error object. Other prompts can take the ordinary tool path, where the preview filter cannot prevent arbitrary scripts from printing data. This is not a sandbox or a general CSV agent.
+
+Leave PI_SAFE_COUNTS unset to keep the old behavior. PI_GROUP_CHECK=0 disables the general grouped check only.
+
+### One 200-row experiment
+
+| Workflow | Wall seconds | Median | Correct bare JSON |
+|---|---|---:|---:|
+| Pi with local tools | 4.44, 6.24, 4.89 | 4.89 s | 1/3 |
+| Pi with local counting | 1.26, 1.07, 1.01 | 1.07 s | 3/3 |
+
+Qwen4 35B oQ6e, MLX-Serve, MTP, low thinking, temperature 1 and top_p 0.95 fixed by the test harness. The second setup used a 512-token reasoning cap. This measured two local workflows in separate sessions with different server and cache conditions, excluding model load. The first got the counts right each time but added prose twice. In the second, code calculated the numbers and formatted the final response. This is a small workflow measurement, not an inference speed claim. The original data is private. The synthetic example above tests functionality, not the reported speed.
 
 ## What changes
 
@@ -52,11 +78,13 @@ The Turkish equivalent uses `toplam`, `alanlar`, `adet` and `saniye`. Counts mus
 
 This is a consistency check. It cannot detect matching errors in both the total and groups, verify filter decisions, or force an agent to act on feedback. It does not check missing outputs, pre-existing paths, multiple named files, subdirectories or unrelated layouts. Links and files above 1 MiB are refused. Use the independent fixture checker below for full expected values.
 
-To roll back, remove the installed extension and install the earlier tag with `pi install git:github.com/sinanbinay/pi-task-budgets@v0.1.0`. Avoid loading both versions at once.
+To roll back, remove the installed extension and install the earlier tag with `pi install git:github.com/sinanbinay/pi-task-budgets@v0.2.0`. Avoid loading both versions at once.
 
 ## Check your installation
 
 From a clone, run `npm test` for policy tests and `node test/smoke.js` for a real Pi CLI request against an ephemeral loopback mock. No model weights or API key needed. The smoke test verifies the outgoing payload, not server enforcement.
+
+Run `node test/count-smoke.js` to check the English CSV template through Pi with a deliberately wrong mock response and a private synthetic marker.
 
 Run `node test/report-smoke.js` to exercise the Pi write tool against a scripted server. It checks the feedback for a mismatched total followed by a correction. The server scripts the second write, so this test does not measure autonomous model recovery.
 

@@ -107,7 +107,7 @@ function newReport(prompt, cwd) {
   return lstatSync(path, {throwIfNoEntry:false}) ? undefined : path;
 }
 
-function verifyFile(path) {
+function verifyFile(path, expected) {
   const st = lstatSync(path, {throwIfNoEntry:false});
   if (!st) return;
   if (!st.isFile() || st.nlink !== 1 || st.size > 1048576) return "Cannot verify this output safely.";
@@ -117,7 +117,9 @@ function verifyFile(path) {
     if (now.dev !== st.dev || now.ino !== st.ino || now.size !== st.size) return "Output changed during verification.";
     const buf = Buffer.alloc(st.size);
     if (readSync(fd, buf, 0, buf.length, 0) !== buf.length) return "Incomplete output.";
-    return checkTotals(JSON.parse(buf.toString("utf8")));
+    const data=JSON.parse(buf.toString("utf8"));
+    if(expected && !isDeepStrictEqual(data,expected))return "Incorrect breakdown.";
+    return checkTotals(data);
   } finally {
     closeSync(fd);
   }
@@ -125,6 +127,7 @@ function verifyFile(path) {
 
 export default function taskBudgets(pi) {
   register(pi, matches, false);
+  if (pi.getActiveTools && process.env.PI_SAFE_COUNTS==="1") registerSafeCounts(pi,matches);
 }
 
 // Use only the report check when the host already sets its own budgets.
@@ -169,5 +172,131 @@ function register(pi, accepts, checksOnly) {
     if (task === "batch" && accepts(ctx.model) && preview(event)) {
       return { block: true, reason: "Batch preview blocked. Use a script to inspect keys and types, then verify aggregates without printing raw records." };
     }
+  });
+}
+
+// Opt in only where local reads of explicitly named cwd CSVs are permitted.
+// No model-generated code. The CSV is piped to a fixed isolated stdlib parser.
+import { execFileSync } from "node:child_process";
+const countCsv = String.raw`
+import csv,io,json,re,sys
+p=json.loads(sys.argv[1])
+rows=csv.reader(io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8-sig",newline=""),strict=True)
+header=[s.strip().lower() for s in next(rows)]
+if len(set(header))!=len(header): raise ValueError()
+a,b=header.index("market"),header.index("rank")
+total={k:0 for k in p["keys"]}
+short=total.copy()
+for row in rows:
+ if not row: continue
+ if len(row)!=len(header): raise ValueError()
+ key=row[a].strip().upper()
+ rank=row[b].strip()
+ total[key]+=1
+ if re.fullmatch("[0-9]+",rank) and (not p["range"] or p["range"][0]<=int(rank)<=p["range"][1]):
+  short[key]+=1
+print(json.dumps([total[k] if mode=="toplam" else short[k] for k,mode in p["cols"]] if p["cols"] else dict(total=sum(short.values()),groups={k:dict(count=v) for k,v in short.items()})))
+`;
+
+export function countPlan(s) {
+  if (typeof s!=="string" || s.length>1200 || /[\r\n]|okuma\b|hesaplama\b|hariç|dışla|istenmiyor|örnek|yapma\b|do not|ignore|(?:\.csv).*\.csv/i.test(s)) return;
+  const request=s.match(/^Count CSV ([\w-]+\.csv) by market \[([A-Z]{1,12}(?:, [A-Z]{1,12}){0,15})\] with numeric rank shortlist as JSON\.$/);
+  if(request) {
+    const keys=request[2].split(", ");
+    if(new Set(keys).size!==keys.length)return;
+    const cols=["toplam","kısa liste"].flatMap(mode=>keys.map(k=>[k,mode]));
+    return {file:request[1],keys,cols,range:null};
+  }
+  const files = [...s.matchAll(/(?:^|\s)([\w-]+\.csv)(?=\s|$)/gi)];
+  if (files.length!==1 || !/rank/i.test(s) || !/json/i.test(s) || !/hesapla|filtrele/i.test(s)) return;
+  const file=files[0][1];
+  const layout=s.match(/\[([^\[\]]+)\]\s*JSON\s+sayı dizisi/iu);
+  if (layout && !/filtrele|sadece ilk|\d+\s*[-–]\s*\d+/iu.test(s) && /sayısal rank/iu.test(s) && /dosyaya yazma/iu.test(s)) {
+    const cols=layout[1].split(",").map(part=>part.trim().match(/^([A-Za-z]{1,12})\s+(toplam|kısa liste)$/u));
+    if (!cols.length || cols.length>32 || cols.some(x=>!x)) return;
+    const fields=cols.map(([,k,v])=>[k.toUpperCase()==="GLOBAL"?"G":k.toUpperCase(),v]);
+    return {file,keys:[...new Set(fields.map(x=>x[0]))],cols:fields,range:null};
+  }
+  const range=s.match(/rank\s+(\d+)\s*[-–]\s*(\d+)\s+dahil/iu);
+  const output=s.match(/\s([\w-]+\.json)\s+dosyasına/iu);
+  if (range && output && /market.*grupla/iu.test(s) && /"groups"/.test(s) && /\byaz\b/i.test(s)) {
+    const keys=[...s.matchAll(/"([A-Z]{1,12})"\s*:\s*\{\s*"count"/g)].map(x=>x[1]);
+    if(keys.length && new Set(keys).size===keys.length && +range[1]<=+range[2] && Number.isSafeInteger(+range[2]))
+      return {file,keys,cols:[],range:range.slice(1).map(Number),output:output[1]};
+  }
+}
+
+export function countLocal(cwd,plan) {
+  if(!/^[\w-]+\.csv$/i.test(plan.file)) throw Error("Invalid input");
+  const path=join(cwd,plan.file);
+  const st=lstatSync(path);
+  if(!st.isFile()||st.nlink!==1||st.size>8388608) throw Error("Unsafe input");
+  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try {
+    const now=fstatSync(fd),buf=Buffer.alloc(st.size);
+    if(st.dev!==now.dev||st.ino!==now.ino||st.size!==now.size||now.nlink!==1||
+      readSync(fd,buf,0,buf.length,0)!==buf.length||fstatSync(fd).ctimeMs!==st.ctimeMs) throw Error();
+    return JSON.parse(execFileSync("/usr/bin/python3",["-ISB","-c",countCsv,JSON.stringify(plan)],
+      {input:buf,timeout:3000,env:{},stdio:["pipe","pipe","pipe"]}));
+  } catch { throw Error("Cannot safely count input"); } finally {closeSync(fd);}
+}
+
+import { isDeepStrictEqual } from "node:util";
+export function registerSafeCounts(pi,accepts) {
+  let job;
+  const reset=()=>{job=undefined};
+  for(const name of ["agent_end","session_start","session_switch"]) pi.on(name,reset);
+  pi.on("before_agent_start",(e,c)=>{
+    reset();
+    if(!accepts(c.model)||process.env.PI_SAFE_COUNTS==="0")return;
+    const plan=countPlan(e.prompt||"");
+    if(!plan) {
+      if(/^Count CSV\b/i.test(e.prompt||""))job={plan:{}};
+      return;
+    }
+    job={plan};
+    const tools=pi.getActiveTools();
+    try {
+      if(!tools.includes("read") || (plan.output && (!tools.includes("write") || lstatSync(join(c.cwd,plan.output),{throwIfNoEntry:false}))))return;
+      job.result=countLocal(c.cwd,plan);
+    } catch { /* deny tools and deliver an explicit error */ }
+  });
+  pi.on("before_provider_request",(e,c)=>{
+    if(!job)return;
+    const p={...e.payload};
+    const file=job.plan.output;
+    if(!accepts(c.model)||p.model!==c.model.id)job.result=undefined;
+    const write=job.result && file && !job.saved;
+    p.tools=write?p.tools?.filter(t=>t.function?.name==="write"):[];
+    if(!p.tools?.length){delete p.tools;delete p.tool_choice;}
+    const instruction=!job.result?'Return only {"error":"count_unavailable"}.' :
+      write ? 'Use write once to save this verified JSON to '+file+': '+JSON.stringify(job.result):
+      file?'Return only OK.':'Return only this locally verified JSON array without commentary: '+JSON.stringify(job.result);
+    p.messages=p.messages.map(m=>m.role==="system"&&typeof m.content==="string"?
+      {...m,content:m.content.replace(hint,"")+"\n"+instruction}:m);
+    return p;
+  });
+  pi.on("tool_call",(e,c)=>{
+    if(!job)return;
+    const name=job.plan.output;
+    try {
+      if(accepts(c.model)&&job.result && name && !job.saved && e.toolName==="write" && e.input.path===name &&
+        !lstatSync(join(c.cwd,name),{throwIfNoEntry:false}) &&
+        isDeepStrictEqual(JSON.parse(e.input.content),job.result)) return;
+    } catch {}
+    return {block:true,reason:"Protected counts allow only the verified report."};
+  });
+  pi.on("tool_result",(e,c)=>{
+    if(!job?.plan.output||e.toolName!=="write"||e.isError)return;
+    try {
+      const path=join(c.cwd,job.plan.output);
+      job.saved=verifyFile(path,job.result)===null;
+    } catch {job.saved=false;}
+  });
+  pi.on("message_end",({message:m})=>{
+    if(!job||m.role!=="assistant"||m.stopReason!=="stop"||m.content.some(x=>x.type==="toolCall"))return;
+    const text=!job.result?'{"error":"count_unavailable"}':job.plan.output?
+      (job.saved?"OK":'{"error":"report_not_saved"}'):JSON.stringify(job.result);
+    return {message:{...m,content:[{type:"text",text}]}};
   });
 }
