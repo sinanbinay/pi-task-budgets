@@ -124,18 +124,30 @@ function verifyFile(path) {
 }
 
 export default function taskBudgets(pi) {
+  register(pi, matches, false);
+}
+
+// Use only the report check when the host already sets its own budgets.
+export function registerGroupedCounts(pi, accepts) {
+  register(pi, accepts, true);
+}
+
+function register(pi, accepts, checksOnly) {
   let task, report;
   const reset = () => { task = report = undefined; };
   pi.on("session_start", reset);
   pi.on("agent_end", reset);
   pi.on("before_agent_start", (event, ctx) => {
     reset();
-    if (!matches(ctx.model)) return;
+    if (!accepts(ctx.model)) return;
     task = classify(event.prompt || "");
-    if (task === "batch") report = newReport(event.prompt, ctx.cwd);
+    if (task === "batch" && process.env.PI_GROUP_CHECK !== "0") {
+      try { report = newReport(event.prompt, ctx.cwd); }
+      catch { report = undefined; }
+    }
   });
   pi.on("tool_result", (event, ctx) => {
-    if (!report || !matches(ctx.model) || event.isError ||
+    if (!report || !accepts(ctx.model) || event.isError ||
         !["bash", "write", "edit"].includes(event.toolName)) return;
     let problem;
     try {
@@ -148,12 +160,13 @@ export default function taskBudgets(pi) {
       : "Batch check passed: group counts add up to the total.";
     return { content: [...event.content, { type: "text", text }], isError: !!problem };
   });
+  if (checksOnly) return;
   pi.on("before_provider_request", (event, ctx) => {
-    if (!task || !matches(ctx.model) || event.payload?.model !== ctx.model.id) return;
+    if (!task || !accepts(ctx.model) || event.payload?.model !== ctx.model.id) return;
     return tune(event.payload, task, pi.getThinkingLevel());
   });
   pi.on("tool_call", (event, ctx) => {
-    if (task === "batch" && matches(ctx.model) && preview(event)) {
+    if (task === "batch" && accepts(ctx.model) && preview(event)) {
       return { block: true, reason: "Batch preview blocked. Use a script to inspect keys and types, then verify aggregates without printing raw records." };
     }
   });

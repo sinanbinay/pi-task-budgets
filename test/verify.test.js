@@ -49,3 +49,32 @@ test("an internally consistent wrong answer still requires the external referenc
   assert.equal(checkTotals({total:2,groups:{A:{count:2}}}),null);
   assert.match(checkTotals({total:2,groups:{A:{count:1,seconds:-1}}}),/duration/);
 });
+
+test("check-only integration leaves sampling alone and respects opt-out", async t => {
+  const {registerGroupedCounts} = await import("../index.js");
+  const cwd = mkdtempSync(join(tmpdir(),"budget-private-"));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  const h = {};
+  registerGroupedCounts({on:(k,v)=>{h[k]=v}}, model=>model.id==="local");
+  assert.equal(h.before_provider_request,undefined);
+  assert.equal(h.tool_call,undefined);
+  const ctx = {cwd, model:{id:"local"}};
+  const report = name=>h.before_agent_start({prompt:"Count rows in a.csv. Save "+name},ctx);
+  const tool = ()=>h.tool_result({toolName:"write",content:[],isError:false},ctx);
+  const prev = process.env.PI_GROUP_CHECK;
+  try {
+    process.env.PI_GROUP_CHECK="0";
+    report("old.json");
+    writeFileSync(join(cwd,"old.json"),'{"total":3,"groups":{}}');
+    assert.equal(tool(),undefined);
+    delete process.env.PI_GROUP_CHECK;
+    report("new.json");
+    writeFileSync(join(cwd,"new.json"),'{"total":3,"groups":{}}');
+    assert.equal(tool().isError,true);
+    h.agent_end();
+    assert.equal(tool(),undefined);
+  } finally {
+    if (prev===undefined) delete process.env.PI_GROUP_CHECK;
+    else process.env.PI_GROUP_CHECK=prev;
+  }
+});

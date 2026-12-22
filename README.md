@@ -1,15 +1,15 @@
 # pi-task-budgets
 
-Unreleased local candidate. The install command below points to the stable release without grouped-count checks.
+Version 0.2.0 adds a grouped-count consistency check for new JSON reports. Set `PI_GROUP_CHECK=0` before starting Pi to keep the budget and preview rules without this check.
 
 Give a local model less time to think about counting rows and more time to debug code. A small [Pi](https://pi.dev/) extension with no runtime dependencies, no extra model call, no telemetry and no configuration files to maintain.
 
 ## Try it
 
-Requires Pi (tested with 1.10.0), Node 22+ and a **local Chat Completions server that accepts `reasoning_budget_tokens` and the sampling fields below**. This is a provider-specific API. A server may ignore or reject these fields. Check its logs.
+Requires Pi (CLI smoke test on 1.11.0), Node 22+ and a **local Chat Completions server that accepts `reasoning_budget_tokens` and the sampling fields below**. This is a provider-specific API. A server may ignore or reject these fields. Check its logs.
 
 ```sh
-pi install git:github.com/sinanbinay/pi-task-budgets@v0.1.0
+pi install git:github.com/sinanbinay/pi-task-budgets@v0.2.0
 ```
 
 Start a new Pi process. Replace both placeholders with your existing provider and exact model ID.
@@ -18,7 +18,7 @@ Start a new Pi process. Replace both placeholders with your existing provider an
 PI_BUDGET_MODEL="your-model-id" pi --provider your-provider --model your-model-id --thinking high
 ```
 
-Ask it to count rows in a synthetic CSV. Look for a 512-token reasoning cap at your server. Leave the variable unset to disable the extension. Remove it with `pi remove git:github.com/sinanbinay/pi-task-budgets@v0.1.0`.
+Ask it to count rows in a synthetic CSV. Look for a 512-token reasoning cap at your server. Leave the variable unset to disable the extension. Remove it with `pi remove git:github.com/sinanbinay/pi-task-budgets@v0.2.0`.
 
 Only the selected model on an HTTP loopback endpoint using Pi's `openai-completions` API is eligible. The extension does not launch a server or switch models. Avoid stacking it with another extension that rewrites the same fields.
 
@@ -52,9 +52,13 @@ The Turkish equivalent uses `toplam`, `alanlar`, `adet` and `saniye`. Counts mus
 
 This is a consistency check. It cannot detect matching errors in both the total and groups, verify filter decisions, or force an agent to act on feedback. It does not check missing outputs, pre-existing paths, multiple named files, subdirectories or unrelated layouts. Links and files above 1 MiB are refused. Use the independent fixture checker below for full expected values.
 
+To roll back, remove the installed extension and install the earlier tag with `pi install git:github.com/sinanbinay/pi-task-budgets@v0.1.0`. Avoid loading both versions at once.
+
 ## Check your installation
 
 From a clone, run `npm test` for policy tests and `node test/smoke.js` for a real Pi CLI request against an ephemeral loopback mock. No model weights or API key needed. The smoke test verifies the outgoing payload, not server enforcement.
+
+Run `node test/report-smoke.js` to exercise the Pi write tool against a scripted server. It checks the feedback for a mismatched total followed by a correction. The server scripts the second write, so this test does not measure autonomous model recovery.
 
 For an end-to-end test, use a disposable sandbox with only synthetic files. Pi can execute commands. A temporary folder alone does not isolate your machine.
 
